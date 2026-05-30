@@ -24,14 +24,15 @@ before doing anything else (`printenv FORGEJO_URL FORGEJO_TOKEN`):
 If `FORGEJO_URL` or `FORGEJO_TOKEN` is missing, stop and ask the user to set
 them — do not guess.
 
-Build the tool once if the binary is not already present:
+The `forgejo-review` command must be installed on your `PATH`. Confirm it is
+available:
 
 ```bash
-cargo build --release --manifest-path <path-to-forgejo-review>/Cargo.toml
+command -v forgejo-review
 ```
 
-Use the resulting binary (`<path-to-forgejo-review>/target/release/forgejo-review`).
-In the rest of this document it is referred to simply as `forgejo-review`.
+If it is not found, stop and ask the user to install `forgejo-review` on the
+`PATH`. Do not try to build it or run it from a build artifact.
 
 All commands must be run **from inside the working copy of the repository whose
 PR you are reviewing**, because the tool finds the PR by matching the current
