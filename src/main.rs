@@ -8,7 +8,8 @@
 //!
 //! Configuration (environment variables):
 //!   FORGEJO_URL     Base URL of the Forgejo instance, e.g. https://git.example.com  (required)
-//!   FORGEJO_TOKEN   Application access token                                        (required)
+//!   FORGEJO_TOKEN   Application access token; needs the `read:user` scope so the   (required)
+//!                   tool can flag the agent's own comments
 //!   FORGEJO_REMOTE  Name of the git remote pointing at Forgejo (default: "origin")
 //!
 //! The owner/repo are derived by parsing the URL of FORGEJO_REMOTE and combining
@@ -84,6 +85,10 @@ struct Ctx {
     branch: String,
     pr_title: Option<String>,
     pr_url: Option<String>,
+    /// Login of the account the token authenticates as, used to flag the
+    /// agent's own comments. `None` only if the current-user lookup yielded no
+    /// login.
+    self_login: Option<String>,
 }
 
 #[tokio::main]
@@ -138,6 +143,10 @@ struct CommentOut {
     id: i64,
     body: String,
     author: Option<String>,
+    /// True when `author` is the account the token authenticates as — i.e. the
+    /// agent posted this comment itself. Callers should not reply to their own
+    /// comments again until the reviewer responds further.
+    self_authored: bool,
     created_at: Option<String>,
     html_url: Option<String>,
     /// Inline review comments only: file path the comment is anchored to.
@@ -162,18 +171,21 @@ async fn run_comments() -> Result<serde_json::Value> {
     let mut comments = Vec::new();
 
     // General PR conversation comments. These have no "resolved" concept, so
-    // they are always included.
-    let (_headers, convo) = ctx
+    // they are always included. `all()` walks every page (via x-total-count).
+    let convo = ctx
         .forge
         .issue_get_comments(&ctx.owner, &ctx.repo, ctx.index, IssueGetCommentsQuery::default())
+        .all()
         .await
         .context("failed to list pull request conversation comments")?;
     for c in convo {
+        let author = c.user.and_then(|u| u.login);
         comments.push(CommentOut {
             kind: "conversation",
             id: c.id.unwrap_or_default(),
             body: c.body.unwrap_or_default(),
-            author: c.user.and_then(|u| u.login),
+            self_authored: is_self(&author, &ctx.self_login),
+            author,
             created_at: c.created_at.map(format_time),
             html_url: c.html_url.map(|u| u.to_string()),
             path: None,
@@ -185,9 +197,10 @@ async fn run_comments() -> Result<serde_json::Value> {
 
     // Inline review comments, grouped by review. A thread is "resolved" when its
     // comment carries a `resolver`; we keep only unresolved ones.
-    let (_headers, reviews) = ctx
+    let reviews = ctx
         .forge
         .repo_list_pull_reviews(&ctx.owner, &ctx.repo, ctx.index)
+        .all()
         .await
         .context("failed to list pull request reviews")?;
     for review in reviews {
@@ -201,11 +214,13 @@ async fn run_comments() -> Result<serde_json::Value> {
             if rc.resolver.is_some() {
                 continue; // resolved thread, skip
             }
+            let author = rc.user.and_then(|u| u.login);
             comments.push(CommentOut {
                 kind: "review",
                 id: rc.id.unwrap_or_default(),
                 body: rc.body.unwrap_or_default(),
-                author: rc.user.and_then(|u| u.login),
+                self_authored: is_self(&author, &ctx.self_login),
+                author,
                 created_at: rc.created_at.map(format_time),
                 html_url: rc.html_url.map(|u| u.to_string()),
                 path: rc.path,
@@ -265,6 +280,9 @@ struct HistoryCommentOut {
     id: i64,
     body: String,
     author: Option<String>,
+    /// True when `author` is the account the token authenticates as (the
+    /// agent's own reply), distinguishing it from the reviewer's comment.
+    self_authored: bool,
     created_at: Option<String>,
     html_url: Option<String>,
     /// Whether the inline thread this comment anchors was resolved.
@@ -289,30 +307,36 @@ struct HistoryCommentOut {
 async fn run_history() -> Result<serde_json::Value> {
     let ctx = Ctx::discover().await?;
 
-    let (_headers, convo) = ctx
+    let convo = ctx
         .forge
         .issue_get_comments(&ctx.owner, &ctx.repo, ctx.index, IssueGetCommentsQuery::default())
+        .all()
         .await
         .context("failed to list pull request conversation comments")?;
     let conversation = convo
         .into_iter()
-        .map(|c| CommentOut {
-            kind: "conversation",
-            id: c.id.unwrap_or_default(),
-            body: c.body.unwrap_or_default(),
-            author: c.user.and_then(|u| u.login),
-            created_at: c.created_at.map(format_time),
-            html_url: c.html_url.map(|u| u.to_string()),
-            path: None,
-            position: None,
-            diff_hunk: None,
-            review_id: None,
+        .map(|c| {
+            let author = c.user.and_then(|u| u.login);
+            CommentOut {
+                kind: "conversation",
+                id: c.id.unwrap_or_default(),
+                body: c.body.unwrap_or_default(),
+                self_authored: is_self(&author, &ctx.self_login),
+                author,
+                created_at: c.created_at.map(format_time),
+                html_url: c.html_url.map(|u| u.to_string()),
+                path: None,
+                position: None,
+                diff_hunk: None,
+                review_id: None,
+            }
         })
         .collect();
 
-    let (_headers, reviews) = ctx
+    let reviews = ctx
         .forge
         .repo_list_pull_reviews(&ctx.owner, &ctx.repo, ctx.index)
+        .all()
         .await
         .context("failed to list pull request reviews")?;
 
@@ -326,17 +350,21 @@ async fn run_history() -> Result<serde_json::Value> {
             .with_context(|| format!("failed to fetch comments for review {review_id}"))?;
         let comments: Vec<HistoryCommentOut> = review_comments
             .into_iter()
-            .map(|rc| HistoryCommentOut {
-                id: rc.id.unwrap_or_default(),
-                body: rc.body.unwrap_or_default(),
-                author: rc.user.and_then(|u| u.login),
-                created_at: rc.created_at.map(format_time),
-                html_url: rc.html_url.map(|u| u.to_string()),
-                resolved: rc.resolver.is_some(),
-                resolved_by: rc.resolver.and_then(|u| u.login),
-                path: rc.path,
-                position: rc.position,
-                diff_hunk: rc.diff_hunk,
+            .map(|rc| {
+                let author = rc.user.and_then(|u| u.login);
+                HistoryCommentOut {
+                    id: rc.id.unwrap_or_default(),
+                    body: rc.body.unwrap_or_default(),
+                    self_authored: is_self(&author, &ctx.self_login),
+                    author,
+                    created_at: rc.created_at.map(format_time),
+                    html_url: rc.html_url.map(|u| u.to_string()),
+                    resolved: rc.resolver.is_some(),
+                    resolved_by: rc.resolver.and_then(|u| u.login),
+                    path: rc.path,
+                    position: rc.position,
+                    diff_hunk: rc.diff_hunk,
+                }
             })
             .collect();
         // Skip reviews that carry neither a summary body nor any comments —
@@ -538,9 +566,10 @@ fn quote_reply(original: &PullReviewComment, body: &str) -> String {
 
 /// Locate a review comment by id across all reviews on the PR.
 async fn find_review_comment(ctx: &Ctx, comment_id: i64) -> Result<Option<PullReviewComment>> {
-    let (_headers, reviews) = ctx
+    let reviews = ctx
         .forge
         .repo_list_pull_reviews(&ctx.owner, &ctx.repo, ctx.index)
+        .all()
         .await
         .context("failed to list pull request reviews")?;
     for review in reviews {
@@ -588,13 +617,27 @@ impl Ctx {
         let forge = Forgejo::new(Auth::Token(&token), base_url)
             .context("failed to construct Forgejo client")?;
 
+        // Identify the account the token belongs to, so callers can tell their
+        // own comments apart from the reviewer's. Failure here is fatal: the
+        // self-authored flag is a correctness signal (it stops the agent
+        // replying to its own comments), so a silently-wrong flag is worse than
+        // a clear error.
+        let self_login = forge
+            .user_get_current()
+            .await
+            .context("failed to look up the authenticated user (check FORGEJO_TOKEN)")?
+            .login;
+
         // Find the open PR whose head branch matches the current branch.
+        // `all()` walks every page so a repo with many open PRs cannot hide the
+        // match on a later page.
         let query = RepoListPullRequestsQuery {
             state: Some(RepoListPullRequestsQueryState::Open),
             ..Default::default()
         };
-        let (_headers, prs) = forge
+        let prs = forge
             .repo_list_pull_requests(&owner, &repo, query)
+            .all()
             .await
             .context("failed to list pull requests")?;
 
@@ -624,8 +667,15 @@ impl Ctx {
             branch,
             pr_title: pr.title,
             pr_url: pr.url.map(|u| u.to_string()),
+            self_login,
         })
     }
+}
+
+/// Whether `author` is the account the token authenticates as. False if either
+/// the author or the self login is unknown.
+fn is_self(author: &Option<String>, self_login: &Option<String>) -> bool {
+    matches!((author, self_login), (Some(a), Some(s)) if a == s)
 }
 
 /// Compare a PR head ref against the local branch name, tolerating a
@@ -644,11 +694,9 @@ fn parse_owner_repo(remote_url: &str) -> Result<(String, String)> {
         // scheme://[user@]host[:port]/owner/repo(.git)
         let parsed = Url::parse(url).context("invalid remote URL")?;
         parsed.path().to_string()
-    } else if !url.contains('@') && url.contains(':') && !url.contains('/') {
-        // host:owner/repo without user -> handled below via the ':' split
-        url.split_once(':').map(|(_, p)| p.to_string()).unwrap_or_default()
     } else if url.contains(':') {
-        // scp-like: [user@]host:owner/repo(.git)
+        // scp-like: [user@]host:owner/repo(.git) — the path is everything after
+        // the last ':'.
         url.rsplit_once(':')
             .map(|(_, p)| p.to_string())
             .ok_or_else(|| anyhow!("malformed scp-like remote URL"))?
@@ -751,5 +799,16 @@ mod tests {
         assert!(branch_matches("refs/heads/feature-x", "feature-x"));
         assert!(branch_matches("feature-x", "feature-x"));
         assert!(!branch_matches("feature-y", "feature-x"));
+    }
+
+    #[test]
+    fn is_self_requires_both_logins_to_match() {
+        let agent = Some("agent".to_string());
+        assert!(is_self(&Some("agent".to_string()), &agent));
+        assert!(!is_self(&Some("alice".to_string()), &agent));
+        // Unknown author or unknown self login is never "self".
+        assert!(!is_self(&None, &agent));
+        assert!(!is_self(&Some("agent".to_string()), &None));
+        assert!(!is_self(&None, &None));
     }
 }

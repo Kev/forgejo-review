@@ -20,7 +20,7 @@ The tool is configured entirely through environment variables:
 | Variable        | Required | Description                                                        |
 | --------------- | -------- | ------------------------------------------------------------------ |
 | `FORGEJO_URL`   | yes      | Base URL of the Forgejo instance, e.g. `https://git.example.com`.  |
-| `FORGEJO_TOKEN` | yes      | Forgejo application access token.                                  |
+| `FORGEJO_TOKEN` | yes      | Forgejo application access token. Needs the `read:user` scope (to identify the agent's own comments) plus repo read/write for comments. |
 | `FORGEJO_REMOTE`| no       | Name of the git remote pointing at Forgejo. Defaults to `origin`.  |
 
 The owner and repository are derived by parsing the URL of the `FORGEJO_REMOTE`
@@ -53,6 +53,7 @@ Output:
       "id": 123,
       "body": "This loop is O(n^2); can we use a set?",
       "author": "alice",
+      "self_authored": false,
       "created_at": "2026-05-30T12:00:00Z",
       "html_url": "…",
       "path": "src/search.rs",
@@ -66,6 +67,14 @@ Output:
 
 - `kind` is `"review"` for inline code-review comments or `"conversation"` for
   general PR conversation comments.
+- `self_authored` is `true` when the comment was posted by the account the
+  `FORGEJO_TOKEN` authenticates as — i.e. the agent's own earlier reply. Since
+  posting a reply does not resolve the thread, the agent's replies reappear in
+  later `comments` runs; use this flag to skip your own comments and avoid
+  replying to yourself until the reviewer responds again. (Determining this
+  requires the token to have the `read:user` scope.)
+- Every list is fully paginated: all pages of PRs, reviews, and comments are
+  fetched, so nothing is silently dropped on busy PRs.
 - Inline review threads that have been **resolved** (i.e. carry a `resolver`)
   are filtered out. Conversation comments have no resolved concept and are
   always included.
@@ -103,6 +112,7 @@ Output:
           "id": 123,
           "body": "This loop is O(n^2); can we use a set?",
           "author": "alice",
+          "self_authored": false,
           "created_at": "2026-05-30T12:00:00Z",
           "html_url": "…",
           "resolved": true,

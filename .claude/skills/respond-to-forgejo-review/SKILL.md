@@ -60,6 +60,7 @@ This prints the matched pull request and every unresolved comment:
       "id": 123,                    // pass this to `reply --comment-id`
       "body": "This loop is O(n^2); can we use a set?",
       "author": "alice",
+      "self_authored": false,       // true if YOU (the token's user) posted it — skip those
       "created_at": "2026-05-30T...",
       "html_url": "...",
       "path": "src/search.rs",      // review comments only: file the comment is on
@@ -88,8 +89,10 @@ Notes:
   it will not match line numbers in the file. The hunk also shows only a few
   lines of context, so for "fix every occurrence" comments, read the whole
   function/file rather than assuming the hunk shows them all.
-- **Skip comments you yourself authored** (compare `author` against the token's
-  account) and any comment that is purely informational and needs no action.
+- **Skip comments you yourself authored** — these have `"self_authored": true`.
+  Replying does not resolve a thread, so your own past replies reappear here;
+  do not reply to them again until the reviewer responds. Also skip any comment
+  that is purely informational and needs no action.
 - If `count` is 0, tell the user there are no unresolved comments and stop.
 
 ### 2. Triage each comment

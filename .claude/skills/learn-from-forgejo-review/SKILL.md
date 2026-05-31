@@ -49,8 +49,8 @@ This prints the PR, every review (with its `state`, summary `body`, and `author`
 and each review's inline comments, plus conversation comments. Each inline
 comment carries `resolved` / `resolved_by`, `author`, `path`, and `diff_hunk`.
 Within a single review you will see the reviewer's comment *and* the agent's
-threaded reply — tell them apart by `author` (the reviewer is the human; replies
-authored by the token's own account are the agent's). On error it prints
+threaded reply — tell them apart by `self_authored` (`true` marks the agent's
+own replies; the reviewer's comments are `false`). On error it prints
 `{"ok": false, "error": "..."}` and exits non-zero.
 
 **(b) The action log**, if present: `.forgejo-review-log.jsonl` in the repo root.
