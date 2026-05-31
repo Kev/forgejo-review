@@ -18,8 +18,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use clap::{Parser, Subcommand};
 use forgejo_api::structs::{
-    CreateIssueCommentOption, CreatePullReviewComment, CreatePullReviewOptions,
-    IssueGetCommentsQuery, PullReviewComment, RepoListPullRequestsQuery,
+    CreateIssueCommentOption, IssueGetCommentsQuery, PullReviewComment, RepoListPullRequestsQuery,
     RepoListPullRequestsQueryState,
 };
 use forgejo_api::{Auth, Forgejo};
@@ -289,40 +288,48 @@ async fn post_conversation_comment(
     })
 }
 
-/// Reply to an inline review comment by adding a comment to the same (path,
-/// line) so Forgejo threads it into the existing conversation. If the original
-/// comment cannot be located or lacks the anchor info, fall back to a quoted
-/// conversation comment.
+/// Reply to an inline review comment so Forgejo threads it into the existing
+/// conversation. The reply must be added to the *same review* the original
+/// comment belongs to (`POST .../reviews/{id}/comments`); Forgejo threads code
+/// comments by their review, not by file/line, so creating a fresh review for
+/// the reply would render it as a standalone comment instead of a threaded
+/// reply. We re-use the original's path and diff position to anchor it to the
+/// same line. If the original lacks the review id or anchor info, fall back to
+/// a quoted conversation comment.
 async fn reply_to_review_comment(ctx: &Ctx, comment_id: i64, body: &str) -> Result<ReplyOutput> {
     let original = find_review_comment(ctx, comment_id)
         .await?
         .ok_or_else(|| anyhow!("no review comment with id {comment_id} found on this PR"))?;
 
-    // We need a file path and a line/position to anchor the threaded reply.
-    match (original.path.clone(), original.position) {
-        (Some(path), Some(position)) => {
-            let review = CreatePullReviewOptions {
-                body: None,
-                event: Some("COMMENT".to_string()),
-                commit_id: None,
-                comments: Some(vec![CreatePullReviewComment {
-                    body: Some(body.to_string()),
-                    path: Some(path),
-                    new_position: Some(position as i64),
-                    old_position: None,
-                }]),
-            };
+    // We need the owning review id plus a path and position to anchor the reply.
+    match (original.pull_request_review_id, original.path.clone(), original.position) {
+        (Some(review_id), Some(path), Some(position)) => {
+            // Body shape is CreatePullReviewComment: { body, path, new_position,
+            // old_position }. The commit is inherited from the target review, so
+            // there is no commit_id field here.
+            let comment_body = serde_json::json!({
+                "body": body,
+                "path": path,
+                "new_position": position,
+                "old_position": 0,
+            });
             match ctx
                 .forge
-                .repo_create_pull_review(&ctx.owner, &ctx.repo, ctx.index, review)
+                .repo_create_pull_review_comment(
+                    &ctx.owner,
+                    &ctx.repo,
+                    ctx.index,
+                    review_id,
+                    comment_body,
+                )
                 .await
             {
-                Ok(review) => Ok(ReplyOutput {
+                Ok(comment) => Ok(ReplyOutput {
                     ok: true,
                     method: "inline_thread",
                     in_reply_to: comment_id,
-                    posted_comment_id: review.id,
-                    html_url: review.html_url.map(|u| u.to_string()),
+                    posted_comment_id: comment.id,
+                    html_url: comment.html_url.map(|u| u.to_string()),
                     note: None,
                 }),
                 Err(err) => {
@@ -348,7 +355,7 @@ async fn reply_to_review_comment(ctx: &Ctx, comment_id: i64, body: &str) -> Resu
                 comment_id,
                 "conversation_fallback",
                 Some(
-                    "original comment had no file/line anchor; posted as conversation comment"
+                    "original comment had no review/file/position anchor; posted as conversation comment"
                         .to_string(),
                 ),
             )
