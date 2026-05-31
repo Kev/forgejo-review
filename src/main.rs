@@ -139,9 +139,12 @@ struct CommentOut {
     /// Inline review comments only: file path the comment is anchored to.
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<String>,
-    /// Inline review comments only: diff line/position the comment is anchored to.
+    /// Inline review comments only: the diff-relative position the comment is
+    /// anchored to (used internally to thread replies). This is **not** a file
+    /// line number and will not match line numbers in the working copy. To
+    /// locate the code a comment refers to, use `path` + `diff_hunk` instead.
     #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<u64>,
+    position: Option<u64>,
     /// Inline review comments only: the diff hunk the comment was made against.
     #[serde(skip_serializing_if = "Option::is_none")]
     diff_hunk: Option<String>,
@@ -170,7 +173,7 @@ async fn run_comments() -> Result<serde_json::Value> {
             created_at: c.created_at.map(format_time),
             html_url: c.html_url.map(|u| u.to_string()),
             path: None,
-            line: None,
+            position: None,
             diff_hunk: None,
             review_id: None,
         });
@@ -202,7 +205,7 @@ async fn run_comments() -> Result<serde_json::Value> {
                 created_at: rc.created_at.map(format_time),
                 html_url: rc.html_url.map(|u| u.to_string()),
                 path: rc.path,
-                line: rc.position,
+                position: rc.position,
                 diff_hunk: rc.diff_hunk,
                 review_id: Some(review_id),
             });
@@ -361,7 +364,9 @@ fn quote_reply(original: &PullReviewComment, body: &str) -> String {
     if let Some(path) = &original.path {
         match original.position {
             Some(pos) => {
-                out.push_str(&format!("> In reply to a review comment on `{path}` (line {pos}):\n"))
+                out.push_str(&format!(
+                    "> In reply to a review comment on `{path}` (diff position {pos}):\n"
+                ))
             }
             None => out.push_str(&format!("> In reply to a review comment on `{path}`:\n")),
         }

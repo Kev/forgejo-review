@@ -63,7 +63,7 @@ This prints the matched pull request and every unresolved comment:
       "created_at": "2026-05-30T...",
       "html_url": "...",
       "path": "src/search.rs",      // review comments only: file the comment is on
-      "line": 88,                    // review comments only: anchored diff line
+      "position": 88,               // review comments only: diff-relative position (reply anchoring) — NOT a file line
       "diff_hunk": "@@ ...",        // review comments only
       "review_id": 55               // review comments only
     },
@@ -81,6 +81,13 @@ This prints the matched pull request and every unresolved comment:
 Notes:
 - Resolved review threads are already filtered out — everything returned needs
   consideration.
+- **To locate the code a review comment refers to, anchor on `path` + `diff_hunk`**
+  — the commented line is the **last line of the hunk** — and then read the
+  current working copy for surrounding context. Do **not** treat `position` as a
+  file line number: it is a diff-relative offset used only to thread replies and
+  it will not match line numbers in the file. The hunk also shows only a few
+  lines of context, so for "fix every occurrence" comments, read the whole
+  function/file rather than assuming the hunk shows them all.
 - **Skip comments you yourself authored** (compare `author` against the token's
   account) and any comment that is purely informational and needs no action.
 - If `count` is 0, tell the user there are no unresolved comments and stop.

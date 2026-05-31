@@ -56,7 +56,7 @@ Output:
       "created_at": "2026-05-30T12:00:00Z",
       "html_url": "…",
       "path": "src/search.rs",
-      "line": 88,
+      "position": 88,
       "diff_hunk": "@@ … @@",
       "review_id": 55
     }
@@ -69,8 +69,10 @@ Output:
 - Inline review threads that have been **resolved** (i.e. carry a `resolver`)
   are filtered out. Conversation comments have no resolved concept and are
   always included.
-- `path` / `line` / `diff_hunk` / `review_id` are present only for review
-  comments.
+- `path` / `position` / `diff_hunk` / `review_id` are present only for review
+  comments. `position` is a diff-relative offset used to anchor reply threading,
+  **not** a file line number — to locate the code, use `path` + `diff_hunk` (the
+  commented line is the last line of the hunk).
 
 ### `reply`
 
@@ -83,8 +85,8 @@ forgejo-review reply --kind review --comment-id 123 --body-file reply.md
 forgejo-review reply --kind review --comment-id 123 --body-file -   # read stdin
 ```
 
-- `--kind review` posts a threaded inline reply at the same file/line so it
-  joins the existing code conversation. If the line cannot be anchored, it
+- `--kind review` posts a threaded inline reply at the same file/position so it
+  joins the existing code conversation. If the position cannot be anchored, it
   falls back to a quoted PR conversation comment.
 - `--kind conversation` posts a general PR comment.
 
