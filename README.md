@@ -74,6 +74,57 @@ Output:
   **not** a file line number — to locate the code, use `path` + `diff_hunk` (the
   commented line is the last line of the hunk).
 
+### `history`
+
+Print the **full** review record for the PR — every review with its `state`,
+summary `body` and `author`, each review's inline comments (resolved *and*
+unresolved), and the general conversation comments. Unlike `comments`, resolved
+threads are kept, since those are exactly the ones that drove changes.
+
+```bash
+forgejo-review history
+```
+
+Output:
+
+```json
+{
+  "ok": true,
+  "pull_request": { "index": 42, "branch": "feature-x", "title": "…", "url": "…" },
+  "reviews": [
+    {
+      "id": 55,
+      "state": "REQUEST_CHANGES",
+      "body": "A couple of things before this merges.",
+      "author": "alice",
+      "submitted_at": "2026-05-30T12:00:00Z",
+      "comments": [
+        {
+          "id": 123,
+          "body": "This loop is O(n^2); can we use a set?",
+          "author": "alice",
+          "created_at": "2026-05-30T12:00:00Z",
+          "html_url": "…",
+          "resolved": true,
+          "resolved_by": "alice",
+          "path": "src/search.rs",
+          "position": 88,
+          "diff_hunk": "@@ … @@"
+        }
+      ]
+    }
+  ],
+  "conversation": [
+    { "kind": "conversation", "id": 999, "body": "Why drop the cache?", "author": "bob", "created_at": "…", "html_url": "…" }
+  ]
+}
+```
+
+Reviews with neither a summary body nor any comments are omitted. Within a
+review, the reviewer's comment and the agent's threaded reply are both present —
+tell them apart by `author`. This command is intended for post-review
+retrospectives (see the `learn-from-forgejo-review` skill).
+
 ### `reply`
 
 Post a reply to a single comment.
@@ -113,8 +164,16 @@ On failure the tool prints a JSON object and exits non-zero:
 { "ok": false, "error": "no open pull request found in acme/widget with head branch 'feature-x'" }
 ```
 
-## Agent skill
+## Agent skills
 
-See `.claude/skills/respond-to-forgejo-review/` for a Claude Code skill that
-drives this tool end-to-end: read unresolved comments, decide per comment
-whether to reply or change code, post the responses, and commit the changes.
+Two Claude Code skills drive this tool:
+
+- `.claude/skills/respond-to-forgejo-review/` — works a review end-to-end: read
+  unresolved comments, decide per comment whether to reply or change code, post
+  the responses, and commit. As it goes it appends a feedback→change log to
+  `.forgejo-review-log.jsonl` (gitignored).
+- `.claude/skills/learn-from-forgejo-review/` — a post-review retrospective. Once
+  the branch is in a good state, it reads `history`, the action log, and the
+  response diffs, distils durable lessons about working in this repo, and (after
+  the user confirms) records them in a `## Review lessons` section of
+  `CLAUDE.md`.

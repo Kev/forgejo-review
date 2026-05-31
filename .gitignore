@@ -1,3 +1,6 @@
 /target
 /.claude/settings.local.json
 .envrc
+# Scratch log written by the respond-to-forgejo-review skill and consumed by
+# the learn-from-forgejo-review retrospective skill.
+/.forgejo-review-log.jsonl

@@ -111,6 +111,38 @@ change to the code. In this case:
 When in genuine doubt about intent, prefer **(a)** and ask the commenter for
 clarification rather than guessing at a change.
 
+### 2b. Record what you did (for the later retrospective)
+
+Right after you decide and act on each comment, append one JSON line to
+`.forgejo-review-log.jsonl` in the repository root. This log is gitignored and
+is consumed later by the `learn-from-forgejo-review` skill, which uses it to
+distil durable lessons about working in this repo. Capturing the linkage *now*,
+while you have the comment and the change in front of you, is far more reliable
+than reconstructing it afterwards.
+
+Append with `>>` (never overwrite — there may already be entries from earlier in
+this session), one compact object per comment you acted on:
+
+```bash
+cat >> .forgejo-review-log.jsonl <<'EOF'
+{"branch":"feature-x","pr_index":42,"comment_id":123,"kind":"review","reviewer":"alice","path":"src/search.rs","feedback":"inner loop is O(n^2); use a set","action":"code_change","change":"switched inner loop to a HashSet lookup","files":["src/search.rs"],"agreed":true}
+EOF
+```
+
+Field guide (keep it factual; one line per acted-on comment):
+- `branch`, `pr_index` — from the `pull_request` object in step 1.
+- `comment_id`, `kind`, `reviewer` — the comment's `id`, `kind`, and `author`.
+- `path` — file the comment was on (omit/`null` for conversation comments).
+- `feedback` — a short paraphrase of what the reviewer asked for.
+- `action` — `"code_change"` or `"reply_only"`.
+- `change` — what you actually changed (omit for `reply_only`).
+- `files` — files you edited (omit for `reply_only`).
+- `agreed` — `true` if you did what was asked; `false` if you pushed back or
+  proposed an alternative (these disagreements are valuable retrospective input).
+
+Skip comments you authored yourself and purely informational ones — same as the
+triage rule above. Do **not** commit this file.
+
 ### 3. Post each reply
 
 Write the reply body to a temporary file (this avoids shell-quoting problems
@@ -160,6 +192,12 @@ git commit -m "Address review comments on PR #<index>
 
 Only push if the user asks you to. Then give the user a short summary: which
 comments you replied to, which you implemented changes for, and the commit hash.
+
+If you made any code changes in response to review feedback, end by offering the
+retrospective: tell the user that once they are happy with the state of the
+branch, the `learn-from-forgejo-review` skill can review this cycle and capture
+any durable lessons about working in this repo. Do not run it yourself — the
+user decides when the branch is in a state worth learning from.
 
 ## Guidance on writing good replies
 

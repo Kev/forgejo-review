@@ -42,6 +42,10 @@ struct Cli {
 enum Cmd {
     /// Print the matching pull request and its unresolved comments as JSON.
     Comments,
+    /// Print the full review record (every review comment, resolved or not,
+    /// grouped by review, plus conversation comments) as JSON. Intended for
+    /// post-review retrospectives.
+    History,
     /// Post a reply to a single comment on the pull request.
     Reply(ReplyArgs),
 }
@@ -87,6 +91,7 @@ async fn main() {
     let cli = Cli::parse();
     let result = match cli.command {
         Cmd::Comments => run_comments().await,
+        Cmd::History => run_history().await,
         Cmd::Reply(args) => run_reply(args).await,
     };
     match result {
@@ -221,6 +226,145 @@ async fn run_comments() -> Result<serde_json::Value> {
         },
         count: comments.len(),
         comments,
+    };
+    Ok(serde_json::to_value(out)?)
+}
+
+// ---------------------------------------------------------------------------
+// Subcommand: history
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct HistoryOutput {
+    ok: bool,
+    pull_request: PrInfo,
+    /// Every review on the PR, in submission order, each carrying its inline
+    /// comments (resolved and unresolved alike).
+    reviews: Vec<ReviewOut>,
+    /// General PR conversation comments (no resolved concept).
+    conversation: Vec<CommentOut>,
+}
+
+#[derive(Serialize)]
+struct ReviewOut {
+    id: i64,
+    /// Review verdict, e.g. "APPROVED", "REQUEST_CHANGES", "COMMENT".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    /// The reviewer's overall summary body for this review, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    submitted_at: Option<String>,
+    comments: Vec<HistoryCommentOut>,
+}
+
+#[derive(Serialize)]
+struct HistoryCommentOut {
+    id: i64,
+    body: String,
+    author: Option<String>,
+    created_at: Option<String>,
+    html_url: Option<String>,
+    /// Whether the inline thread this comment anchors was resolved.
+    resolved: bool,
+    /// Login of whoever resolved the thread, if resolved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    resolved_by: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
+    /// Diff-relative anchor (NOT a file line number); use path + diff_hunk to
+    /// locate the code. Included here so replies can be matched into threads.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    position: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff_hunk: Option<String>,
+}
+
+/// Print the full review record for the PR. Unlike `comments`, this keeps
+/// resolved threads and review-level state/body, and groups comments by the
+/// review they belong to, so a retrospective can pair reviewer feedback with
+/// the agent's threaded replies (distinguished by `author`).
+async fn run_history() -> Result<serde_json::Value> {
+    let ctx = Ctx::discover().await?;
+
+    let (_headers, convo) = ctx
+        .forge
+        .issue_get_comments(&ctx.owner, &ctx.repo, ctx.index, IssueGetCommentsQuery::default())
+        .await
+        .context("failed to list pull request conversation comments")?;
+    let conversation = convo
+        .into_iter()
+        .map(|c| CommentOut {
+            kind: "conversation",
+            id: c.id.unwrap_or_default(),
+            body: c.body.unwrap_or_default(),
+            author: c.user.and_then(|u| u.login),
+            created_at: c.created_at.map(format_time),
+            html_url: c.html_url.map(|u| u.to_string()),
+            path: None,
+            position: None,
+            diff_hunk: None,
+            review_id: None,
+        })
+        .collect();
+
+    let (_headers, reviews) = ctx
+        .forge
+        .repo_list_pull_reviews(&ctx.owner, &ctx.repo, ctx.index)
+        .await
+        .context("failed to list pull request reviews")?;
+
+    let mut reviews_out = Vec::new();
+    for review in reviews {
+        let Some(review_id) = review.id else { continue };
+        let review_comments = ctx
+            .forge
+            .repo_get_pull_review_comments(&ctx.owner, &ctx.repo, ctx.index, review_id)
+            .await
+            .with_context(|| format!("failed to fetch comments for review {review_id}"))?;
+        let comments: Vec<HistoryCommentOut> = review_comments
+            .into_iter()
+            .map(|rc| HistoryCommentOut {
+                id: rc.id.unwrap_or_default(),
+                body: rc.body.unwrap_or_default(),
+                author: rc.user.and_then(|u| u.login),
+                created_at: rc.created_at.map(format_time),
+                html_url: rc.html_url.map(|u| u.to_string()),
+                resolved: rc.resolver.is_some(),
+                resolved_by: rc.resolver.and_then(|u| u.login),
+                path: rc.path,
+                position: rc.position,
+                diff_hunk: rc.diff_hunk,
+            })
+            .collect();
+        // Skip reviews that carry neither a summary body nor any comments —
+        // these are usually empty "viewed" markers with no retrospective value.
+        let has_body = review.body.as_ref().map(|b| !b.trim().is_empty()).unwrap_or(false);
+        if !has_body && comments.is_empty() {
+            continue;
+        }
+        reviews_out.push(ReviewOut {
+            id: review_id,
+            state: review.state,
+            body: review.body.filter(|b| !b.trim().is_empty()),
+            author: review.user.and_then(|u| u.login),
+            submitted_at: review.submitted_at.map(format_time),
+            comments,
+        });
+    }
+
+    let out = HistoryOutput {
+        ok: true,
+        pull_request: PrInfo {
+            index: ctx.index,
+            branch: ctx.branch.clone(),
+            title: ctx.pr_title.clone(),
+            url: ctx.pr_url.clone(),
+        },
+        reviews: reviews_out,
+        conversation,
     };
     Ok(serde_json::to_value(out)?)
 }
