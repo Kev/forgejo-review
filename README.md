@@ -6,6 +6,46 @@ responses to those comments. All output is JSON.
 
 It is built on the [`forgejo-api`](https://docs.rs/forgejo-api) crate.
 
+## Note Well
+
+This is an agent-driven experiment in interacting with agents on a code review,
+if you stumble across this repo by chance, it is probably not for you.
+
+## Prereqs
+
+You'll need a Forgejo instance running, I'm running it on my local machine with:
+
+```compose
+services:
+  server:
+    image: codeberg.org/forgejo/forgejo:14
+    container_name: forgejo
+    environment:
+      - USER_UID=1000
+      - USER_GID=1000
+    restart: always
+    volumes:
+      - ./data/data:/data
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - '3000:3000'
+      - '3022:22'
+```
+
+You can run `forgejo-review` from within a repository that has forgejo as a remote.
+The forgo will need (at least) two users - you and the agent. The agent's account
+will need an API key set up with something like:
+
+```text
+read:activitypub
+read:notification
+read:organization
+read:package
+write:issue
+write:repository
+read:user
+```
+
 ## Build
 
 ```bash
